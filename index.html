@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { initializeApp } from 'firebase/app';
 import { 
   getAuth, 
-  signInWithCustomToken, 
   signInAnonymously, 
   onAuthStateChanged 
 } from 'firebase/auth';
@@ -11,293 +10,252 @@ import {
   collection, 
   onSnapshot, 
   addDoc, 
-  setDoc,
-  doc,
   query, 
-  Timestamp,
-  serverTimestamp
+  serverTimestamp 
 } from 'firebase/firestore';
 import { 
   Send, 
-  LogOut, 
-  MessageSquare, 
-  Navigation, 
-  User, 
-  Info, 
   Flame, 
-  MapPin,
-  ShieldCheck
+  User, 
+  ShieldCheck, 
+  Zap,
+  Globe
 } from 'lucide-react';
 
-// --- Konfigurasi Firebase ---
-const firebaseConfig = typeof __firebase_config !== 'undefined' 
-  ? JSON.parse(__firebase_config) 
-  : { apiKey: "" };
+// --- KONFIGURASI OTOMATIS ---
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : { apiKey: "" };
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'liberty-premium-chat';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
-const appId = typeof __app_id !== 'undefined' ? __app_id : 'liberty-chats-eye-catching';
-
-// Utility: Avatar Lorelei dengan modifikasi seed untuk maskulinitas/feminitas
-const getAvatarUrl = (seed, gender) => {
-  const suffix = gender === 'Pria' ? "_boy_masculine" : (gender === 'Wanita' ? "_girl_feminine" : "");
-  return `https://api.dicebear.com/7.x/lorelei/svg?seed=${encodeURIComponent(seed + suffix)}`;
-};
 
 export default function App() {
   const [user, setUser] = useState(null);
   const [sessionUser, setSessionUser] = useState(null);
   const [username, setUsername] = useState('');
-  const [bio, setBio] = useState('');
-  const [gender, setGender] = useState('Lainnya');
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
-  const [onlineUsers, setOnlineUsers] = useState([]);
-  const [activeTab, setActiveTab] = useState('chat');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
   const scrollRef = useRef(null);
 
-  // Otentikasi Awal
+  // RULE 3: Auth Before Queries - Pastikan login anonim berhasil sebelum query data
   useEffect(() => {
-    const initAuth = async () => {
+    const login = async () => {
       try {
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
+        await signInAnonymously(auth);
       } catch (err) {
         console.error("Auth error:", err);
-        setError("Koneksi gagal. Periksa API Key Anda.");
       }
     };
-    initAuth();
-    const unsubscribe = onAuthStateChanged(auth, (u) => {
+    login();
+    const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
       setLoading(false);
     });
-    return () => unsubscribe();
+    return () => unsub();
   }, []);
 
-  // Listener Real-time (Hanya jika user sudah login ke sesi profil)
+  // Sinkronisasi Pesan Real-time
   useEffect(() => {
+    // RULE 3: Guard setiap operasi Firestore dengan pengecekan user
     if (!user || !sessionUser) return;
 
-    const messagesRef = collection(db, 'artifacts', appId, 'public', 'data', 'messages');
-    const unsubMsg = onSnapshot(query(messagesRef), (snapshot) => {
-      const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      setMessages(docs.sort((a, b) => (a.timestamp?.seconds || 0) - (b.timestamp?.seconds || 0)));
+    // RULE 1: Strict Paths - Menggunakan path publik yang diizinkan
+    const msgPath = collection(db, 'artifacts', appId, 'public', 'data', 'messages');
+    
+    // RULE 2: No Complex Queries - Fetch semua lalu sortir di memori
+    const unsub = onSnapshot(msgPath, (snap) => {
+      const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const sortedData = data.sort((a, b) => {
+        const timeA = a.time?.toMillis ? a.time.toMillis() : 0;
+        const timeB = b.time?.toMillis ? b.time.toMillis() : 0;
+        return timeA - timeB;
+      });
+      setMessages(sortedData);
       setTimeout(() => scrollRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
-    }, (err) => setError("Gagal memuat pesan."));
-
-    const presenceRef = collection(db, 'artifacts', appId, 'public', 'data', 'presence');
-    const unsubPresence = onSnapshot(presenceRef, (snapshot) => {
-      setOnlineUsers(snapshot.docs.map(d => d.data()).filter(u => u.uid !== user.uid));
-    }, (err) => console.error("Presence error:", err));
-
-    return () => { unsubMsg(); unsubPresence(); };
+    }, (err) => {
+      // Menambahkan error callback untuk mencegah silent failure
+      console.error("Firestore error:", err);
+    });
+    
+    return () => unsub();
   }, [user, sessionUser]);
 
-  const handleLogin = async (e) => {
+  const handleJoin = (e) => {
     e.preventDefault();
-    if (!username.trim() || !user) return;
-    setIsLoggingIn(true);
-    try {
-      const userData = {
-        uid: user.uid,
-        username,
-        bio: bio || "Bicara Bebas!",
-        gender,
-        avatar: getAvatarUrl(username, gender),
-        lastSeen: serverTimestamp()
-      };
-      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'presence', user.uid), userData);
-      setSessionUser(userData);
-    } catch (err) {
-      setError("Gagal masuk. Silakan coba lagi.");
-    } finally {
-      setIsLoggingIn(false);
+    if (username.trim()) {
+      setSessionUser({ 
+        name: username, 
+        avatar: `https://api.dicebear.com/7.x/lorelei/svg?seed=${encodeURIComponent(username)}` 
+      });
     }
   };
 
-  const handleSendMessage = async (e) => {
+  const sendMessage = async (e) => {
     e.preventDefault();
-    if (!newMessage.trim() || !user || !sessionUser) return;
-    const msg = newMessage;
+    if (!newMessage.trim() || !user) return;
+    const txt = newMessage;
     setNewMessage('');
+    
     try {
+      // RULE 1: Menggunakan path yang sama untuk penulisan
       await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'messages'), {
-        text: msg,
-        senderId: user.uid,
-        senderName: sessionUser.username,
-        senderAvatar: sessionUser.avatar,
-        senderGender: sessionUser.gender,
-        timestamp: serverTimestamp()
+        text: txt,
+        sender: sessionUser.name,
+        avatar: sessionUser.avatar,
+        uid: user.uid,
+        time: serverTimestamp()
       });
     } catch (err) {
-      setError("Gagal mengirim pesan.");
+      console.error("Gagal kirim:", err);
     }
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center">
-        <div className="text-cyan-500 animate-pulse font-black tracking-widest uppercase italic">Initializing Liberty...</div>
+      <div className="h-screen bg-slate-950 flex flex-col items-center justify-center">
+        <Zap className="text-cyan-500 animate-bounce mb-4" size={48} />
+        <div className="text-cyan-500 animate-pulse font-black tracking-widest uppercase italic">LIBERTY LOADING...</div>
       </div>
     );
   }
 
-  // Tampilan Login (Eye-Catching)
+  // Desain Login Premium
   if (!sessionUser) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6">
-        <div className="w-full max-w-md space-y-8 text-center">
+        <div className="w-full max-w-md space-y-10 text-center">
           <div className="relative inline-block">
-            <div className="absolute -inset-1 bg-gradient-to-r from-cyan-500 to-purple-600 rounded-full blur opacity-75 animate-pulse"></div>
+            <div className="absolute -inset-2 bg-gradient-to-r from-cyan-500 to-indigo-600 rounded-full blur-xl opacity-50 animate-pulse"></div>
             <div className="relative bg-slate-900 rounded-full p-1 border border-slate-800">
-               <img src={getAvatarUrl(username || 'preview', gender)} alt="Preview" className="w-24 h-24 rounded-full bg-slate-950 transition-all duration-500" />
+               <img 
+                src={`https://api.dicebear.com/7.x/lorelei/svg?seed=${encodeURIComponent(username || 'preview')}`} 
+                alt="Preview" 
+                className="w-28 h-28 rounded-full bg-slate-950 transition-all duration-500" 
+              />
             </div>
           </div>
           
-          <div className="space-y-2">
-            <h1 className="text-5xl font-extrabold tracking-tighter bg-clip-text text-transparent bg-gradient-to-r from-cyan-400 to-purple-500 italic">
-              LIBERTY CHATS
+          <div className="space-y-3">
+            <h1 className="text-5xl font-black tracking-tighter bg-clip-text text-transparent bg-gradient-to-r from-cyan-400 to-indigo-500 italic uppercase">
+              LIBERTY CHAT
             </h1>
-            <p className="text-slate-400 text-sm font-medium uppercase tracking-[0.2em]">Social Freedom & Unity</p>
+            <p className="text-slate-500 text-[10px] font-bold uppercase tracking-[0.4em]">Freedom • Unity • Real-Time</p>
           </div>
 
-          <form onSubmit={handleLogin} className="space-y-4 mt-8 bg-slate-900/40 p-6 rounded-[2.5rem] border border-slate-800 backdrop-blur-sm shadow-2xl">
-            <div className="relative">
-              <User className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" size={18} />
-              <input type="text" placeholder="Alias Kebebasan..." className="w-full bg-slate-950 border border-slate-800 rounded-2xl py-4 pl-12 pr-4 focus:ring-2 focus:ring-cyan-500/50 outline-none transition-all text-white" value={username} onChange={(e) => setUsername(e.target.value)} maxLength={15} required />
-            </div>
-            
-            <div className="relative">
-              <Info className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" size={18} />
-              <input type="text" placeholder="Bio singkat Anda..." className="w-full bg-slate-950 border border-slate-800 rounded-2xl py-4 pl-12 pr-4 focus:ring-2 focus:ring-purple-500/50 outline-none transition-all text-white" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={40} />
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              {['Pria', 'Wanita', 'Lainnya'].map((g) => (
-                <button key={g} type="button" onClick={() => setGender(g)} className={`py-2 rounded-xl border text-[10px] font-black uppercase transition-all ${gender === g ? 'bg-gradient-to-r from-cyan-600 to-cyan-500 border-cyan-400 text-white' : 'bg-slate-950 border-slate-800 text-slate-500'}`}>
-                  {g}
-                </button>
-              ))}
+          <form onSubmit={handleJoin} className="space-y-4 bg-slate-900/40 p-8 rounded-[2.5rem] border border-slate-800 backdrop-blur-xl shadow-2xl">
+            <div className="relative group">
+              <User className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-600 group-focus-within:text-cyan-400 transition-colors" size={20} />
+              <input 
+                type="text" 
+                placeholder="Nama Alias Anda..." 
+                className="w-full bg-slate-950 border border-slate-800 rounded-2xl py-5 pl-12 pr-4 focus:ring-2 focus:ring-cyan-500/50 outline-none transition-all text-white font-bold placeholder:text-slate-700"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                maxLength={15}
+                required 
+              />
             </div>
 
-            <button disabled={isLoggingIn} className="w-full bg-gradient-to-r from-cyan-500 to-purple-600 hover:brightness-110 active:scale-95 py-4 rounded-2xl font-black text-white shadow-xl shadow-cyan-900/20 transition-all disabled:opacity-40">
-              {isLoggingIn ? "MENGHUBUNGKAN..." : "DAPATKAN KEBEBASAN"}
+            <button className="w-full bg-gradient-to-r from-cyan-500 to-indigo-600 hover:brightness-110 active:scale-95 py-5 rounded-2xl font-black text-white shadow-xl shadow-cyan-900/20 transition-all uppercase tracking-widest text-sm">
+              GABUNG KEBEBASAN
             </button>
           </form>
           
-          <div className="flex justify-center items-center gap-2 text-[10px] text-slate-600 font-bold uppercase tracking-widest">
-            <ShieldCheck size={12} /> Privacy First Encryption
+          <div className="flex justify-center items-center gap-2 text-[10px] text-slate-700 font-bold uppercase tracking-widest">
+            <ShieldCheck size={14} className="text-cyan-600" /> Koneksi Instan & Terenkripsi
           </div>
         </div>
       </div>
     );
   }
 
-  // Tampilan Utama (Chat & Radar)
+  // Desain Chat Utama Premium
   return (
-    <div className="min-h-screen bg-slate-950 text-white flex flex-col font-sans max-w-2xl mx-auto border-x border-slate-900 shadow-2xl relative">
-      <header className="p-4 border-b border-slate-900 bg-slate-950/90 backdrop-blur-xl sticky top-0 z-30 flex items-center justify-between">
+    <div className="h-screen bg-slate-950 text-white flex flex-col max-w-2xl mx-auto shadow-2xl border-x border-slate-900 relative">
+      <header className="p-4 border-b border-slate-900 bg-slate-950/80 backdrop-blur-xl sticky top-0 z-50 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="relative">
-            <img src={sessionUser.avatar} alt="Me" className="w-10 h-10 rounded-xl border border-white/10 shadow-lg bg-slate-900" />
-            <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-green-500 rounded-full border-2 border-slate-950"></div>
+          <div className="p-2 bg-cyan-500/10 rounded-xl border border-cyan-500/20">
+            <Flame className="text-cyan-500" size={22} />
           </div>
-          <div className="overflow-hidden">
-            <h2 className="font-bold leading-none text-slate-100 flex items-center gap-1.5 truncate">
-              {sessionUser.username}
-              <Flame size={12} className="text-cyan-400" />
-            </h2>
-            <p className="text-[10px] text-slate-500 mt-1 truncate italic">"{sessionUser.bio}"</p>
+          <div>
+            <h2 className="font-black italic tracking-tighter text-lg leading-none">LIBERTY PUBLIC</h2>
+            <div className="flex items-center gap-1.5 mt-1">
+              <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse"></div>
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-tighter">Server Aktif</span>
+            </div>
           </div>
         </div>
-        <button onClick={() => window.location.reload()} className="p-2.5 bg-slate-900 rounded-xl text-slate-400 hover:text-red-400 border border-slate-800 transition-all">
-          <LogOut size={18} />
-        </button>
+        
+        <div className="flex items-center gap-2 bg-slate-900/50 p-1.5 pl-3 rounded-2xl border border-slate-800">
+          <span className="text-[10px] font-black uppercase text-slate-400 truncate max-w-[80px]">{sessionUser.name}</span>
+          <img src={sessionUser.avatar} className="w-8 h-8 rounded-xl bg-slate-950 border border-white/5" />
+        </div>
       </header>
 
-      <nav className="flex border-b border-slate-900 bg-slate-950/50 sticky top-[73px] z-20">
-        <button onClick={() => setActiveTab('chat')} className={`flex-1 py-4 flex items-center justify-center gap-2 transition-all font-bold text-[10px] uppercase tracking-widest ${activeTab === 'chat' ? 'text-cyan-400 border-b-2 border-cyan-500 bg-cyan-500/5' : 'text-slate-500'}`}>
-          <MessageSquare size={16} /> Suara Publik
-        </button>
-        <button onClick={() => setActiveTab('users')} className={`flex-1 py-4 flex items-center justify-center gap-2 transition-all font-bold text-[10px] uppercase tracking-widest ${activeTab === 'users' ? 'text-purple-400 border-b-2 border-purple-500 bg-purple-500/5' : 'text-slate-500'}`}>
-          <Navigation size={16} /> Liberty Radar ({onlineUsers.length})
-        </button>
-      </nav>
-
-      <main className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar bg-slate-950/50">
-        {activeTab === 'chat' ? (
-          <>
-            {messages.map((msg) => {
-              const isMe = msg.senderId === user.uid;
-              return (
-                <div key={msg.id} className={`flex gap-3 ${isMe ? 'flex-row-reverse' : 'flex-row'} animate-in fade-in slide-in-from-bottom-2 duration-300`}>
-                  <img src={msg.senderAvatar} alt="U" className="w-8 h-8 rounded-full border border-slate-800 self-end mb-1 bg-slate-900 shadow-md" />
-                  <div className={`max-w-[75%] rounded-2xl p-3 shadow-xl ${isMe ? 'bg-cyan-600 text-white rounded-tr-none' : 'bg-slate-800/80 text-slate-200 rounded-tl-none border border-slate-700/50'}`}>
-                    {!isMe && (
-                      <div className="flex items-center gap-1.5 mb-1">
-                        <span className="text-[10px] font-black text-cyan-400 uppercase tracking-tighter">{msg.senderName}</span>
-                        <span className="text-[8px] opacity-40 px-1 border border-white/10 rounded uppercase">{msg.senderGender}</span>
-                      </div>
-                    )}
-                    <p className="text-sm font-medium leading-relaxed">{msg.text}</p>
-                    <div className={`flex justify-end mt-2 text-[8px] font-bold ${isMe ? 'text-cyan-200' : 'text-slate-500'}`}>
-                      {msg.timestamp?.toDate().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-            <div ref={scrollRef} />
-          </>
-        ) : (
-          <div className="grid gap-3">
-            {onlineUsers.length === 0 ? (
-                <div className="text-center py-20 text-slate-600 text-sm italic font-bold uppercase tracking-widest opacity-30">Tidak ada warga lain...</div>
-            ) : (
-                onlineUsers.map((u) => (
-                <div key={u.uid} className="bg-slate-900/30 border border-slate-800/50 rounded-2xl p-4 flex items-center justify-between group hover:border-purple-500/50 transition-all border-l-4 border-l-transparent hover:border-l-purple-500">
-                    <div className="flex items-center gap-4">
-                    <img src={u.avatar} alt="Avatar" className="w-12 h-12 rounded-xl border border-slate-700 bg-slate-950" />
-                    <div>
-                        <div className="flex items-center gap-2">
-                        <h3 className="font-bold text-slate-100">{u.username}</h3>
-                        <span className="text-[8px] bg-slate-800 px-1 rounded text-slate-500 uppercase font-black">{u.gender}</span>
-                        </div>
-                        <p className="text-[10px] text-slate-500 italic max-w-[140px] truncate">"{u.bio}"</p>
-                    </div>
-                    </div>
-                    <div className="bg-purple-500/10 text-purple-400 px-2 py-1 rounded-lg text-[10px] font-black border border-purple-500/20">Warga</div>
-                </div>
-                ))
-            )}
+      <main className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar bg-[radial-gradient(circle_at_top,_var(--tw-gradient-stops))] from-slate-900/20 via-slate-950 to-slate-950">
+        {messages.length === 0 && (
+          <div className="flex flex-col items-center justify-center py-20 opacity-20">
+            <Globe size={48} className="mb-4" />
+            <p className="font-black uppercase tracking-[0.3em] text-xs text-center">Menunggu suara kebebasan pertama...</p>
           </div>
         )}
+
+        {messages.map((m) => {
+          const isMe = m.uid === user.uid;
+          return (
+            <div key={m.id} className={`flex gap-3 ${isMe ? 'flex-row-reverse' : 'flex-row'} animate-in`}>
+              <img 
+                src={m.avatar} 
+                className="w-9 h-9 rounded-full border border-slate-800 bg-slate-900 self-end shadow-lg" 
+              />
+              <div className={`max-w-[80%] p-4 rounded-3xl shadow-2xl ${
+                isMe 
+                  ? 'bg-gradient-to-br from-indigo-600 to-indigo-700 text-white rounded-tr-none' 
+                  : 'bg-slate-900 border border-slate-800 text-slate-200 rounded-tl-none'
+              }`}>
+                {!isMe && (
+                  <p className="text-[10px] font-black uppercase text-cyan-400 mb-1 tracking-tighter">{m.sender}</p>
+                )}
+                <p className="text-sm font-medium leading-relaxed break-words">{m.text}</p>
+                <div className={`text-[8px] mt-2 font-bold opacity-40 text-right uppercase`}>
+                  {m.time?.toDate ? m.time.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '...'}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        <div ref={scrollRef} />
       </main>
 
-      {activeTab === 'chat' && (
-        <footer className="p-4 bg-slate-950 border-t border-slate-900 sticky bottom-0">
-          <form onSubmit={handleSendMessage} className="flex gap-2 bg-slate-900 p-1.5 rounded-2xl border border-slate-800 focus-within:border-cyan-500/30 transition-all shadow-xl">
-            <input type="text" placeholder="Suarakan pendapatmu..." className="flex-1 bg-transparent py-2 px-3 outline-none text-sm placeholder:text-slate-700 font-medium text-white" value={newMessage} onChange={(e) => setNewMessage(e.target.value)} />
-            <button type="submit" disabled={!newMessage.trim()} className="w-10 h-10 bg-gradient-to-tr from-cyan-600 to-cyan-500 hover:brightness-110 disabled:opacity-10 rounded-xl flex items-center justify-center transition-all active:scale-90 shadow-lg shadow-cyan-900/20">
-              <Send size={16} />
-            </button>
-          </form>
-        </footer>
-      )}
+      <footer className="p-4 border-t border-slate-900 bg-slate-950/80 backdrop-blur-md sticky bottom-0">
+        <form onSubmit={sendMessage} className="flex gap-2 bg-slate-900 p-2 rounded-2xl border border-slate-800 focus-within:border-cyan-500/30 transition-all shadow-2xl">
+          <input 
+            type="text" 
+            placeholder="Suarakan pesanmu..." 
+            className="flex-1 bg-transparent py-3 px-4 outline-none text-sm font-bold text-white placeholder:text-slate-700"
+            value={newMessage}
+            onChange={(e) => setNewMessage(e.target.value)}
+          />
+          <button 
+            type="submit"
+            disabled={!newMessage.trim()}
+            className="w-12 h-12 bg-gradient-to-tr from-cyan-600 to-indigo-600 hover:brightness-110 disabled:opacity-20 rounded-xl flex items-center justify-center shadow-lg shadow-cyan-900/30 active:scale-90 transition-all"
+          >
+            <Send size={20} className="text-white fill-current" />
+          </button>
+        </form>
+      </footer>
 
       <style>{`
         .custom-scrollbar::-webkit-scrollbar { width: 4px; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 10px; }
-        @keyframes fade-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-        .animate-in { animation: fade-in 0.3s ease-out forwards; }
+        @keyframes fade-in { 
+          from { opacity: 0; transform: translateY(10px); } 
+          to { opacity: 1; transform: translateY(0); } 
+        }
+        .animate-in { animation: fade-in 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
       `}</style>
     </div>
   );
